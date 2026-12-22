@@ -2869,7 +2869,8 @@ class BusJob {
   step(dt) { const g = this.g, c = g.car, v = Math.abs(c.u); if (!this.S || !g.dest) return; const s = this.S[this.i], d = Math.hypot(s.x - (c.x + c.c * c.cx), s.z - (c.z + c.s * c.cx)); if (this.st === 'run' && d < c.L * 0.5 + 6 && v < 0.5) { this.st = 'open'; this.t = this.mini ? 2.6 : 3.8; g.snd.ding(); g.ui.toast('開門，上落客…'); } else if (this.st === 'open') { this.t -= dt; if (v > 1) { this.score = Math.max(0, this.score - 10); g.ui.toast('未閂門就開車，好危險！', 'bad'); this.st = 'run'; return; } if (this.t < 0) { const cap = this.mini ? 19 : 128, off = this.i === this.S.length - 1 ? this.on : Math.floor(this.on * Math.random() * 0.5); this.on = Math.min(cap, this.on - off + (this.i === this.S.length - 1 ? 0 : this.wait)); this.score += 20 + (d < 3.5 ? 10 : 0); g.snd.beep(); this.i++; if (this.i >= this.S.length) { g.snd.cash(); g.ui.toast(`到總站：${this.to}　評分 ${Math.round(this.score)}`, 'ok', 5200); this.on = 0; this.S = null; g.clearDest(); setTimeout(() => g.state === 'drive' && g.job === this && this.line(), 3500); } else { g.ui.toast(this.mini && Math.random() < 0.5 ? '「前面有落，唔該！」' : `下一站：${this.S[this.i].nm}`); this.aim(); } } } }
 }
 void SPEC;
-const G = new Game(); window.G = G; G.boot().catch(e => { console.error(e); G.ui.load(0, '載入失敗：' + (e && e.message || e)); });
+const fail = t => { const p = document.querySelector('#load p'); if (p) p.textContent = t; };
+try { const G = new Game(); window.G = G; G.boot().catch(e => { console.error(e); fail('載入失敗：' + (e && e.message || e)); }); } catch (e) { console.error(e); fail('呢個瀏覽器開唔到 3D 畫面（WebGL 2）。請用 Safari 或者 Chrome 開，同埋將系統更新到最新版本。'); }
   return {  };
 })();
 </script>
