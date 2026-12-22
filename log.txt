@@ -1,0 +1,6 @@
+[     0s] === step dem
+[     7s]   dem z 15 tiles 117 / 117 valid 1.0 max 600.0556030273438
+[     9s]    dem4.i16.gz (2241, 3521) 4.749595 MB (unit 5 cm)
+[    15s]   dem z 13 tiles 130 / 130 valid 1.0 max 953.4339599609375
+[    15s]    far.i16.gz (421, 521) 0.154315 MB (unit 5 cm)
+[    15s] done
