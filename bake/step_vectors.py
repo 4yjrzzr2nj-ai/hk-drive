@@ -10,7 +10,7 @@ def lines(g):
     return [list(p.coords) for p in (g.geoms if hasattr(g, 'geoms') else [g]) if p.geom_type == 'LineString']
 def uniq(v, n=40):
     from collections import Counter; return Counter(map(str, v)).most_common(n)
-def run():
+def run(light=False):
     # Transport Department road centrelines
     d, g, idx = table(HF + 'hk-roads/resolve/main/centerline.parquet', 'td/centerline.parquet')
     for k in ('ELEVATION', 'TRAVEL_DIRECTION', 'ROUTE_NUM'): log('   ', k, uniq([d[k][i] for i in idx], 14))
@@ -25,7 +25,7 @@ def run():
     want = ('crossing_line', 'drop_kerb_line', 'rd_mark_line', 'rd_mark_line_c', 'rd_mark_sym_pt', 'rd_mark_sym_line', 'rd_mark_anno', 'rst_zone_line', 'yl_box_line', 'yl_box_poly', 'railing_line', 'traffic_light_pt', 'ts_pole_pt', 'ts_abv_pt', 'ped_refuge_line', 'tw_strip_line', 'ds_pole_pt', 'ds_plate_line', 'ds_misc_line', 'ds_filled', 'ts_plate_line', 'ts_misc_line', 'lv21_line', 'lv22_line', 'ty_bar_line', 'run_in_out_line', 'rd_al_line')
     for t in tree:
         name = t['path'].split('/')[-1].replace('.parquet', ''); short = name.replace('dtad_', '')
-        if short not in want: continue
+        if short not in want or light: continue
         try:
             d, g, idx = table(HF + 'hk-roads/resolve/main/' + t['path'], 'td/aids_' + name + '.parquet', POLY)
             keep = [k for k in ('REFNAME', 'LINETYPE', 'COLOR', 'ANGLE', 'ELEVATION', 'SIGNID', 'POLEID', 'GG_NAME', 'TextString', 'Angle', 'FontSize', 'YELLOWBOX_TYPE', 'SCALE_X', 'SCALE_Y', 'SIZE', 'WIDTH', 'HEIGHT', 'RULEID', 'POSITION_1', 'POSITION_2', 'OVERRIDE_1', 'OVERRIDE_2', 'PATTERN', 'OFFSET', 'LENGTH') if k in d]
