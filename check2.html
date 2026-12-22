@@ -255,7 +255,21 @@ const T = {
     await new Promise((r, e) => { const s = document.createElement('script'); s.src = SRC.lerc; s.onload = r; s.onerror = () => e(new Error('lerc.js')); document.head.append(s); });
     for (const n in P) for (const z of [14, 15]) { const t = tileAt(P[n], z), r = await fetchT(SRC.dtm.replace('{z}', t[0]).replace('{y}', t[2]).replace('{x}', t[1])); if (!r.ok) { say(`  ${n} z${z} HTTP ${r.status}`); continue; } const buf = await r.arrayBuffer(), d = window.Lerc.decode(buf), px = d.pixels[0], u = Math.floor((lon2tx(P[n][1], z) % 1) * d.width), v = Math.floor((lat2ty(P[n][0], z) % 1) * d.height); let a = 1e9, b = -1e9; for (const h of px) { if (h < a) a = h; if (h > b) b = h; } say(`  ${n} z${z} ${d.width}x${d.height} ${buf.byteLength} bytes min ${a.toFixed(1)} max ${b.toFixed(1)} 此點 ${px[v * d.width + u].toFixed(2)} m mask ${!!(d.maskData || d.mask)}`); }
   },
-  async vt() { for (const z of Z ? [Z] : [17, 18]) for (let i = 0; i < SRC.vt.length; i++) { const t = tileAt(at, z); try { const r = await fetchT(SRC.vt[i].replace('{z}', z).replace('{y}', t[2]).replace('{x}', t[1])); const buf = new Uint8Array(await r.arrayBuffer()); say(`  ${new URL(SRC.vt[i]).host} z${z} HTTP ${r.status} ${buf.length} bytes`); if (!r.ok) continue; const re = new RegExp(q.get('l') || 'Road|Ped|Trans|Cover|Hydro|Site|Utility|Building'), L = decodeMVT(buf, n => re.test(n)); for (const k in L) digest(k, L[k], tileFrame(...t)); break; } catch (e) { say(`  ${new URL(SRC.vt[i]).host} z${z} ${e.message}`); } } },
+  async vt() {
+    for (const z of Z ? [Z] : [12, 13, 14, 15, 16, 17, 18, 19]) for (const u of SRC.vt) {
+      const t = tileAt(at, z);
+      try {
+        const r = await fetchT(u.replace('{z}', z).replace('{y}', t[2]).replace('{x}', t[1])), buf = new Uint8Array(await r.arrayBuffer());
+        say(`  ${new URL(u).host} z${z} HTTP ${r.status} ${buf.length} bytes`); if (!buf.length) continue;
+        const re = new RegExp(q.get('l') || 'Road|Ped|Trans'), L = decodeMVT(buf); say('   層: ' + Object.keys(L).map(k => k + '×' + L[k].features.length).join(', '));
+        if (Z) for (const k in L) if (re.test(k)) digest(k, L[k], tileFrame(...t)); break;
+      } catch (e) { say(`  ${new URL(u).host} z${z} ${e.message}`); }
+    }
+  },
+  async geom() { // raw shapes of chosen traffic-aids layers, metres from the tile corner
+    const pm = new PMTiles(SRC.aids), t = tileAt(at, 18), [b] = await pm.tiles([t]), re = new RegExp(q.get('l') || 'crossing|yl_box|sym_line'), L = decodeMVT(b, n => re.test(n)), k = 141.3 / 4096;
+    for (const n in L) { say(`  [${n}]`); for (const f of L[n].features.slice(0, +q.get('m') || 3)) say(`    ${f.props.REFNAME || f.props.LINETYPE || ''} ${f.props.ANGLE || ''} parts ${f.parts.length}: ` + f.parts.slice(0, 4).map(p => '(' + p.slice(0, 16).map(v => (v * k).toFixed(1)).join(' ') + (p.length > 16 ? '…' + p.length : '') + ')').join(' ')); }
+  },
   async img() { for (const z of [17, 19, 20]) for (const u of SRC.img) { const t = tileAt(at, z); await new Promise(res => { const im = new Image(), t0 = performance.now(); im.crossOrigin = 'anonymous'; im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const g = c.getContext('2d'); g.drawImage(im, 0, 0); let m = '讀唔到像素'; try { m = [...g.getImageData(im.width >> 1, im.height >> 1, 1, 1).data].join(','); } catch { /* tainted */ } say(`  ${new URL(u).host} z${z} ${im.width}px ${(performance.now() - t0).toFixed(0)}ms rgba ${m}`); res(); }; im.onerror = () => { say(`  ${new URL(u).host} z${z} 載入失敗`); res(); }; im.src = u.replace('{z}', z).replace('{x}', t[1]).replace('{y}', t[2]); }); } },
   async osm() {
     const poly = KOWLOON.map(p => p.join(' ')).join(' '), c = `[out:json][timeout:60];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)(_link)?$"](poly:"${poly}");out count;way._["highway"!="service"];out count;(._;>;);out count;`;
@@ -265,7 +279,7 @@ const T = {
   async hko() { const r = await fetchT(SRC.hko), j = await r.json(); say(`  icon ${j.icon} 溫度 ${JSON.stringify((j.temperature?.data || []).slice(0, 2))}`); },
 };
 (async () => {
-  for (const k in T) { if (only.length ? !only.includes(k) : false) continue; const t0 = performance.now(); say(`■ ${k}`); try { await T[k](); } catch (e) { say(`  ✗ ${e.message}`); } say(`  (${(performance.now() - t0).toFixed(0)} ms)`); }
+  for (const k in T) { if (only.length ? !only.includes(k) : false) continue; if (k === 'geom' && !only.length) continue; const t0 = performance.now(); say(`■ ${k}`); try { await T[k](); } catch (e) { say(`  ✗ ${e.message}`); } say(`  (${(performance.now() - t0).toFixed(0)} ms)`); }
   say('完成'); document.title = '數據檢查完成';
 })();
 </script></body></html>
