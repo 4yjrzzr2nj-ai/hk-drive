@@ -4,7 +4,7 @@
 <style>body{background:#0d1117;color:#dfe7f0;font:13px/1.5 ui-monospace,monospace;margin:16px}pre{white-space:pre-wrap;word-break:break-word}</style></head><body>
 <h1 style="font-size:18px">香港揸車：數據檢查</h1><pre id="out">開始…
 </pre>
-<script>
+<script type="module">
 // ================================================================ DATA READERS
 // Runs in the page and in the world worker. No three.js in here.
 // Local frame: metres on the plane touching the ellipsoid at GEO: x = east, y = up, z = south.
@@ -230,8 +230,6 @@ async function overpass(q, key, ms = 90000, note = () => {}) {
 // Kowloon outline, clockwise from Lai Chi Kok (lat, lon). Keeps Hong Kong Island and Sha Tin out of the road query.
 const KOWLOON = [[22.349, 114.125], [22.357, 114.165], [22.357, 114.215], [22.347, 114.232], [22.33, 114.243], [22.312, 114.247], [22.285, 114.246], [22.2845, 114.233], [22.294, 114.2225], [22.303, 114.201], [22.292, 114.186], [22.29, 114.164], [22.305, 114.148], [22.315, 114.125], [22.335, 114.118]];
 
-</script>
-<script>
 const out = document.getElementById('out'), say = s => { out.textContent += s + '\n'; };
 const q = new URLSearchParams(location.search), only = (q.get('t') || '').split(',').filter(Boolean);
 const P = { mk: [22.3190, 114.1695], kb: [22.3229, 114.2122], hill: [22.3440, 114.1870], wk: [22.3143, 114.1660], kt: [22.3121, 114.2256] };
@@ -255,7 +253,7 @@ const T = {
   async tdroads() { const pm = new PMTiles(SRC.tdroads); await pm.init(); const t = tileAt(at, Z || 16), [b] = await pm.tiles([t]); say(`  tile ${t} ${b && b.length} bytes`); const re = new RegExp(q.get('l') || 'centerline|speed|traffic_feat'), L = decodeMVT(b, n => re.test(n)); for (const k in L) digest(k, L[k], tileFrame(...t)); },
   async dtm() {
     await new Promise((r, e) => { const s = document.createElement('script'); s.src = SRC.lerc; s.onload = r; s.onerror = () => e(new Error('lerc.js')); document.head.append(s); });
-    for (const n in P) for (const z of [14, 15]) { const t = tileAt(P[n], z), r = await fetchT(SRC.dtm.replace('{z}', t[0]).replace('{y}', t[2]).replace('{x}', t[1])); if (!r.ok) { say(`  ${n} z${z} HTTP ${r.status}`); continue; } const buf = await r.arrayBuffer(), d = Lerc.decode(buf), px = d.pixels[0], u = Math.floor((lon2tx(P[n][1], z) % 1) * d.width), v = Math.floor((lat2ty(P[n][0], z) % 1) * d.height); let a = 1e9, b = -1e9; for (const h of px) { if (h < a) a = h; if (h > b) b = h; } say(`  ${n} z${z} ${d.width}x${d.height} ${buf.byteLength} bytes min ${a.toFixed(1)} max ${b.toFixed(1)} 此點 ${px[v * d.width + u].toFixed(2)} m mask ${!!(d.maskData || d.mask)}`); }
+    for (const n in P) for (const z of [14, 15]) { const t = tileAt(P[n], z), r = await fetchT(SRC.dtm.replace('{z}', t[0]).replace('{y}', t[2]).replace('{x}', t[1])); if (!r.ok) { say(`  ${n} z${z} HTTP ${r.status}`); continue; } const buf = await r.arrayBuffer(), d = window.Lerc.decode(buf), px = d.pixels[0], u = Math.floor((lon2tx(P[n][1], z) % 1) * d.width), v = Math.floor((lat2ty(P[n][0], z) % 1) * d.height); let a = 1e9, b = -1e9; for (const h of px) { if (h < a) a = h; if (h > b) b = h; } say(`  ${n} z${z} ${d.width}x${d.height} ${buf.byteLength} bytes min ${a.toFixed(1)} max ${b.toFixed(1)} 此點 ${px[v * d.width + u].toFixed(2)} m mask ${!!(d.maskData || d.mask)}`); }
   },
   async vt() { for (const z of Z ? [Z] : [17, 18]) for (let i = 0; i < SRC.vt.length; i++) { const t = tileAt(at, z); try { const r = await fetchT(SRC.vt[i].replace('{z}', z).replace('{y}', t[2]).replace('{x}', t[1])); const buf = new Uint8Array(await r.arrayBuffer()); say(`  ${new URL(SRC.vt[i]).host} z${z} HTTP ${r.status} ${buf.length} bytes`); if (!r.ok) continue; const re = new RegExp(q.get('l') || 'Road|Ped|Trans|Cover|Hydro|Site|Utility|Building'), L = decodeMVT(buf, n => re.test(n)); for (const k in L) digest(k, L[k], tileFrame(...t)); break; } catch (e) { say(`  ${new URL(SRC.vt[i]).host} z${z} ${e.message}`); } } },
   async img() { for (const z of [17, 19, 20]) for (const u of SRC.img) { const t = tileAt(at, z); await new Promise(res => { const im = new Image(), t0 = performance.now(); im.crossOrigin = 'anonymous'; im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const g = c.getContext('2d'); g.drawImage(im, 0, 0); let m = '讀唔到像素'; try { m = [...g.getImageData(im.width >> 1, im.height >> 1, 1, 1).data].join(','); } catch { /* tainted */ } say(`  ${new URL(u).host} z${z} ${im.width}px ${(performance.now() - t0).toFixed(0)}ms rgba ${m}`); res(); }; im.onerror = () => { say(`  ${new URL(u).host} z${z} 載入失敗`); res(); }; im.src = u.replace('{z}', z).replace('{x}', t[1]).replace('{y}', t[2]); }); } },
