@@ -1,0 +1,35 @@
+name: bake
+on:
+  push:
+    branches: [bake]
+permissions:
+  contents: write
+concurrency:
+  group: bake
+  cancel-in-progress: true
+jobs:
+  bake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: pip install -q numpy scipy shapely pyproj pyarrow tifffile imagecodecs requests osmium pillow
+      - uses: actions/cache@v4
+        with:
+          path: cache
+          key: src-${{ hashFiles('bake/cachekey') }}
+      - name: Bake
+        run: |
+          mkdir -p out cache
+          set -o pipefail
+          python -u bake/bake.py $(cat bake/steps) 2>&1 | tee out/log.txt || echo FAILED >> out/log.txt
+      - name: Publish to bake-out
+        if: always()
+        run: |
+          cd out && git init -q -b bake-out && git add -A
+          git -c user.name=bake -c user.email=bake@users.noreply.github.com commit -qm "bake ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" "bake-out:$(cat ../bake/outbranch)"
