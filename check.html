@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-HK"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>數據檢查</title>
+<style>body{background:#0d1117;color:#dfe7f0;font:13px/1.5 ui-monospace,monospace;margin:16px}pre{white-space:pre-wrap;word-break:break-word}</style></head><body>
+<h1 style="font-size:18px">香港揸車：數據檢查</h1><pre id="out">開始…
+</pre>
+<script>
+// ================================================================ DATA READERS
+// Runs in the page and in the world worker. No three.js in here.
+// Local frame: metres on the plane touching the ellipsoid at GEO: x = east, y = up, z = south.
+const DEG = Math.PI / 180;
+const GEO = { lat: 22.318, lon: 114.185, R: 6371000 };
+const SRC = {
+  buildings: ['https://huggingface.co/buckets/milleleaf/hk-buildings/resolve/buildings.pmtiles', 'https://huggingface.co/buckets/alreadyopen/hk-buildings/resolve/buildings.pmtiles'],
+  aids: ['https://huggingface.co/buckets/milleleaf/hk-roads/resolve/traffic-aids.pmtiles'],
+  tdroads: ['https://huggingface.co/buckets/milleleaf/hk-roads/resolve/roads.pmtiles'],
+  dtm: 'https://tiles.arcgis.com/tiles/6j1KwZfY2fZrfNMR/arcgis/rest/services/HK_DTM/ImageServer/tile/{z}/{y}/{x}',
+  lerc: 'https://cdn.jsdelivr.net/npm/lerc@3.0.0/LercDecode.js',
+  vt: ['https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/vt/basemap/WGS84/tile/{z}/{y}/{x}.pbf', 'https://mapapi.geodata.gov.hk/gs/api/v1.0.0/vt/basemap/WGS84/tile/{z}/{y}/{x}.pbf'],
+  img: ['https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/xyz/imagery/WGS84/{z}/{x}/{y}.png', 'https://mapapi.geodata.gov.hk/gs/api/v1.0.0/xyz/imagery/WGS84/{z}/{x}/{y}.png'],
+  overpass: ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'],
+  csdiBuildings: 'https://portal.csdi.gov.hk/server/rest/services/common/landsd_rcd_1637211194312_35158/MapServer/0/query',
+  hko: 'https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=rhrread&lang=tc',
+  tiles3d: 'https://data.map.gov.hk/api/3d-data/3dsd/WGS84/',
+};
+
+const geodesy = (() => {
+  const a = 6378137, e2 = 0.00669437999014, s0 = Math.sin(GEO.lat * DEG), c0 = Math.cos(GEO.lat * DEG), N0 = a / Math.sqrt(1 - e2 * s0 * s0);
+  const X0 = N0 * c0, Z0 = N0 * (1 - e2) * s0, M = (a * (1 - e2)) / Math.pow(1 - e2 * s0 * s0, 1.5);
+  const fwd = (lat, lon) => {
+    const s = Math.sin(lat * DEG), c = Math.cos(lat * DEG), l = (lon - GEO.lon) * DEG, N = a / Math.sqrt(1 - e2 * s * s);
+    const dx = N * c * Math.cos(l) - X0, dz = N * (1 - e2) * s - Z0;
+    return [N * c * Math.sin(l), s0 * dx - c0 * dz];
+  };
+  const inv = (x, z) => {
+    let lat = GEO.lat - z / M / DEG, lon = GEO.lon + x / (N0 * c0) / DEG;
+    for (let k = 0; k < 3; k++) { const q = fwd(lat, lon); lat += (q[1] - z) / M / DEG; lon += (x - q[0]) / (N0 * Math.cos(lat * DEG)) / DEG; }
+    return [lat, lon];
+  };
+  return { fwd, inv, drop: (x, z) => (x * x + z * z) / (2 * GEO.R) };
+})();
+const toXZ = geodesy.fwd, toLL = geodesy.inv;
+const lon2tx = (lon, z) => ((lon + 180) / 360) * 2 ** z;
+const lat2ty = (lat, z) => ((1 - Math.log(Math.tan(lat * DEG) + 1 / Math.cos(lat * DEG)) / Math.PI) / 2) * 2 ** z;
+const tx2lon = (x, z) => (x / 2 ** z) * 360 - 180;
+const ty2lat = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / 2 ** z))) / DEG;
+// Bilinear frame of one map tile: (u, v) in 0..1 -> local [x, z]. Error inside a z16 tile is below a millimetre.
+function tileFrame(z, x, y) {
+  const c = [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]].map(([i, j]) => toXZ(ty2lat(j, z), tx2lon(i, z)));
+  const f = (u, v) => [(c[0][0] * (1 - u) + c[1][0] * u) * (1 - v) + (c[2][0] * (1 - u) + c[3][0] * u) * v, (c[0][1] * (1 - u) + c[1][1] * u) * (1 - v) + (c[2][1] * (1 - u) + c[3][1] * u) * v];
+  f.corners = c;
+  return f;
+}
+// Map tiles that touch a local rectangle.
+function tilesIn(x0, z0, x1, z1, zoom) {
+  const a = toLL(x0, z0), b = toLL(x1, z1), out = [];
+  const xa = Math.floor(lon2tx(a[1], zoom)), xb = Math.floor(lon2tx(b[1], zoom)), ya = Math.floor(lat2ty(a[0], zoom)), yb = Math.floor(lat2ty(b[0], zoom));
+  for (let x = xa; x <= xb; x++) for (let y = ya; y <= yb; y++) out.push([zoom, x, y]);
+  return out;
+}
+
+async function fetchT(url, opts = {}, ms = 20000) {
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ac.signal }); }
+  catch (e) { throw new Error(e.name === 'AbortError' ? '逾時' : e.message || '網絡錯誤'); }
+  finally { clearTimeout(timer); }
+}
+const idb = {
+  db: undefined,
+  open() {
+    if (this.db !== undefined) return Promise.resolve(this.db);
+    return new Promise(res => {
+      try {
+        const r = indexedDB.open('hkdrive6', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('kv');
+        r.onsuccess = () => { this.db = r.result; res(this.db); };
+        r.onerror = r.onblocked = () => { this.db = null; res(null); };
+      } catch { this.db = null; res(null); }
+    });
+  },
+  async get(k) {
+    const db = await this.open(); if (!db) return null;
+    return new Promise(res => { try { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result ?? null); q.onerror = () => res(null); } catch { res(null); } });
+  },
+  async set(k, v) { const db = await this.open(); if (!db) return; try { db.transaction('kv', 'readwrite').objectStore('kv').put(v, k); } catch { /* quota or private mode */ } },
+};
+
+// ---------------------------------------------------------------- protobuf + Mapbox vector tiles
+class Pbf {
+  constructor(b) { this.b = b; this.i = 0; }
+  varint() { let r = 0, m = 1, c; do { c = this.b[this.i++]; r += (c & 127) * m; m *= 128; } while (c > 127); return r; }
+  svarint() { const n = this.varint(); return n % 2 ? -(n + 1) / 2 : n / 2; }
+  skip(w) { if (w === 0) this.varint(); else if (w === 1) this.i += 8; else if (w === 2) { const n = this.varint(); this.i += n; } else if (w === 5) this.i += 4; else throw new Error('pbf'); }
+}
+const utf8 = new TextDecoder();
+// Returns { layer: { extent, features: [{ type: 1 point | 2 line | 3 polygon, parts: [Int32Array x, y, ...], props }] } }
+function decodeMVT(bytes, want = null) {
+  const r = new Pbf(bytes), out = {};
+  while (r.i < bytes.length) {
+    const tag = r.varint();
+    if (tag >> 3 !== 3) { r.skip(tag & 7); continue; }
+    const end = r.varint() + r.i, start = r.i, feats = [], keys = [], vals = [];
+    let name = '', extent = 4096;
+    while (r.i < end) {
+      const t = r.varint(), f = t >> 3;
+      if (f === 1) { const n = r.varint(); name = utf8.decode(bytes.subarray(r.i, r.i + n)); r.i += n; if (want && !want(name)) { r.i = end; name = ''; } }
+      else if (f === 2) { const n = r.varint(); feats.push(r.i, r.i + n); r.i += n; }
+      else if (f === 3) { const n = r.varint(); keys.push(utf8.decode(bytes.subarray(r.i, r.i + n))); r.i += n; }
+      else if (f === 4) {
+        const n = r.varint(), e = r.i + n; let v = null;
+        while (r.i < e) {
+          const q = r.varint(), k = q >> 3, dv = () => new DataView(bytes.buffer, bytes.byteOffset + r.i);
+          if (k === 1) { const m = r.varint(); v = utf8.decode(bytes.subarray(r.i, r.i + m)); r.i += m; }
+          else if (k === 2) { v = dv().getFloat32(0, true); r.i += 4; } else if (k === 3) { v = dv().getFloat64(0, true); r.i += 8; }
+          else if (k === 4 || k === 5) v = r.varint(); else if (k === 6) v = r.svarint(); else if (k === 7) v = !!r.varint(); else r.skip(q & 7);
+        }
+        vals.push(v);
+      } else if (f === 5) extent = r.varint(); else r.skip(t & 7);
+    }
+    if (!name) continue;
+    const features = [];
+    for (let k = 0; k < feats.length; k += 2) {
+      r.i = feats[k]; const e = feats[k + 1], props = {}; let type = 0, parts = [];
+      while (r.i < e) {
+        const t = r.varint(), f = t >> 3;
+        if (f === 2) { const n = r.varint() + r.i; while (r.i < n) { const a = r.varint(), b = r.varint(); props[keys[a]] = vals[b]; } }
+        else if (f === 3) type = r.varint();
+        else if (f === 4) {
+          const n = r.varint() + r.i; let x = 0, y = 0, cur = null;
+          while (r.i < n) {
+            const c = r.varint(), op = c & 7, len = Math.floor(c / 8);
+            if (op === 7) { if (cur) cur.push(cur[0], cur[1]); continue; }
+            for (let q = 0; q < len; q++) { x += r.svarint(); y += r.svarint(); if (op === 1) { if (type === 1 && cur) cur.push(x, y); else { cur = [x, y]; parts.push(cur); } } else cur.push(x, y); }
+          }
+        } else r.skip(t & 7);
+      }
+      features.push({ type, parts, props });
+    }
+    r.i = end; void start;
+    out[name] = out[name] ? { extent, features: out[name].features.concat(features) } : { extent, features };
+  }
+  return out;
+}
+const gunzip = async buf => new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+
+// ---------------------------------------------------------------- PMTiles v3 (one big file read with HTTP ranges)
+class PMTiles {
+  constructor(urls) { this.urls = urls; this.u = 0; this.dirs = new Map(); }
+  async range(off, len) {
+    let err;
+    for (let k = 0; k < this.urls.length; k++) {
+      const url = this.urls[(this.u + k) % this.urls.length];
+      for (let t = 0; t < 2; t++) {
+        try {
+          const r = await fetchT(url, { headers: { Range: `bytes=${off}-${off + len - 1}` } }, 25000);
+          if (r.status !== 206) throw new Error('HTTP ' + r.status);
+          this.u = (this.u + k) % this.urls.length;
+          return new Uint8Array(await r.arrayBuffer());
+        } catch (e) { err = e; }
+      }
+    }
+    throw err;
+  }
+  init() { return this.ready || (this.ready = this.load().catch(e => { this.ready = null; throw e; })); }
+  async load() {
+    const b = await this.range(0, 16384), d = new DataView(b.buffer, b.byteOffset), u = o => d.getUint32(o, true) + d.getUint32(o + 4, true) * 4294967296;
+    if (utf8.decode(b.subarray(0, 7)) !== 'PMTiles') throw new Error('唔係 PMTiles');
+    this.h = { root: u(8), rootLen: u(16), meta: u(24), metaLen: u(32), leaf: u(40), data: u(56), zin: d.getUint8(97), zt: d.getUint8(98), min: d.getUint8(100), max: d.getUint8(101) };
+    this.root = await this.parse(b.subarray(this.h.root, this.h.root + this.h.rootLen));
+  }
+  async parse(bytes) {
+    const r = new Pbf(this.h.zin === 2 ? await gunzip(bytes) : bytes), n = r.varint(), id = [], run = [], len = [], off = []; let last = 0;
+    for (let i = 0; i < n; i++) id.push((last += r.varint()));
+    for (let i = 0; i < n; i++) run.push(r.varint());
+    for (let i = 0; i < n; i++) len.push(r.varint());
+    for (let i = 0; i < n; i++) { const v = r.varint(); off.push(v === 0 && i ? off[i - 1] + len[i - 1] : v - 1); }
+    return { id, run, len, off };
+  }
+  static id(z, x, y) { // Hilbert index
+    let acc = 0; for (let t = 0; t < z; t++) acc += 4 ** t;
+    let d = 0, tx = x, ty = y;
+    for (let s = 2 ** (z - 1); s >= 1; s /= 2) {
+      const rx = tx & s ? 1 : 0, ry = ty & s ? 1 : 0; d += s * s * ((3 * rx) ^ ry);
+      if (!ry) { if (rx) { tx = s - 1 - (tx & (s - 1)); ty = s - 1 - (ty & (s - 1)); } const t = tx; tx = ty; ty = t; }
+    }
+    return acc + d;
+  }
+  static find(D, id) { let a = 0, b = D.id.length - 1; while (a <= b) { const m = (a + b) >> 1; if (D.id[m] <= id) a = m + 1; else b = m - 1; } return b; }
+  async locate(z, x, y) {
+    await this.init(); const id = PMTiles.id(z, x, y); let D = this.root;
+    for (let depth = 0; depth < 4; depth++) {
+      const k = PMTiles.find(D, id); if (k < 0) return null;
+      if (D.run[k] === 0) {
+        const key = D.off[k]; let p = this.dirs.get(key);
+        if (!p) { const len = D.len[k]; p = this.range(this.h.leaf + key, len).then(b => this.parse(b)); this.dirs.set(key, p); p.catch(() => this.dirs.delete(key)); }
+        D = await p; continue;
+      }
+      return id < D.id[k] + D.run[k] ? { off: this.h.data + D.off[k], len: D.len[k] } : null;
+    }
+    return null;
+  }
+  // Fetch several tiles with as few requests as possible. Returns bytes | null in the same order.
+  async tiles(list) {
+    const loc = await Promise.all(list.map(t => this.locate(...t))), order = loc.map((l, i) => [l, i]).filter(e => e[0]).sort((a, b) => a[0].off - b[0].off), out = list.map(() => null), groups = [];
+    for (const [l, i] of order) { const g = groups[groups.length - 1]; if (g && l.off - g.end < 40000 && l.off + l.len - g.off < 1500000) { g.end = Math.max(g.end, l.off + l.len); g.m.push([l, i]); } else groups.push({ off: l.off, end: l.off + l.len, m: [[l, i]] }); }
+    await Promise.all(groups.map(async g => { const b = await this.range(g.off, g.end - g.off); for (const [l, i] of g.m) { const t = b.slice(l.off - g.off, l.off - g.off + l.len); out[i] = this.h.zt === 2 ? await gunzip(t) : t; } }));
+    return out;
+  }
+  async metadata() { await this.init(); const b = await this.range(this.h.meta, this.h.metaLen); return JSON.parse(utf8.decode(this.h.zin === 2 ? await gunzip(b) : b)); }
+}
+
+// ---------------------------------------------------------------- Overpass (OpenStreetMap) with cache
+async function overpass(q, key, ms = 90000, note = () => {}) {
+  const c = key && (await idb.get(key));
+  if (c && Date.now() - c.t < 45 * 864e5) return c.data;
+  let err = new Error('冇伺服器');
+  for (const url of SRC.overpass) {
+    try {
+      const r = await fetchT(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, ms);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const data = await r.json();
+      if (!data.elements || (data.remark && /error|timed out/i.test(data.remark) && !data.elements.length)) throw new Error('數據唔完整');
+      if (key) idb.set(key, { t: Date.now(), data });
+      return data;
+    } catch (e) { err = e; note(`${new URL(url).host}：${e.message}`); }
+  }
+  if (c) return c.data; // stale is better than nothing
+  throw err;
+}
+// Kowloon outline, clockwise from Lai Chi Kok (lat, lon). Keeps Hong Kong Island and Sha Tin out of the road query.
+const KOWLOON = [[22.349, 114.125], [22.357, 114.165], [22.357, 114.215], [22.347, 114.232], [22.33, 114.243], [22.312, 114.247], [22.285, 114.246], [22.2845, 114.233], [22.294, 114.2225], [22.303, 114.201], [22.292, 114.186], [22.29, 114.164], [22.305, 114.148], [22.315, 114.125], [22.335, 114.118]];
+
+</script>
+<script>
+const out = document.getElementById('out'), say = s => { out.textContent += s + '\n'; };
+const q = new URLSearchParams(location.search), only = (q.get('t') || '').split(',').filter(Boolean);
+const P = { mk: [22.3190, 114.1695], kb: [22.3229, 114.2122], hill: [22.3440, 114.1870], wk: [22.3143, 114.1660], kt: [22.3121, 114.2256] };
+const at = P[q.get('p')] || P.mk, Z = +q.get('z') || 0;
+const tileAt = (p, z) => [z, Math.floor(lon2tx(p[1], z)), Math.floor(lat2ty(p[0], z))];
+const top = (m, n = 14) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k}×${v}`).join(', ');
+function digest(name, L, f) {
+  const types = new Map(), keys = new Map(); let len = 0;
+  for (const x of L.features) {
+    types.set(['?', '點', '線', '面'][x.type], (types.get(['?', '點', '線', '面'][x.type]) || 0) + 1);
+    if (x.type === 2) for (const p of x.parts) for (let i = 2; i < p.length; i += 2) { const a = f(p[i - 2] / L.extent, p[i - 1] / L.extent), b = f(p[i] / L.extent, p[i + 1] / L.extent); len += Math.hypot(a[0] - b[0], a[1] - b[1]); }
+    for (const k in x.props) { if (!keys.has(k)) keys.set(k, new Map()); const m = keys.get(k), v = String(x.props[k]).slice(0, 34); m.set(v, (m.get(v) || 0) + 1); }
+  }
+  say(`  [${name}] ${L.features.length} (${top(types)}) ext ${L.extent}${len ? ` 長 ${len.toFixed(0)}m` : ''}`);
+  const skip = /OBJECTID|DATE|GLOBALID|CSUID|SHAPE|FEATURE_ID|_ID$/i;
+  for (const [k, m] of keys) if (!skip.test(k)) say(`     ${k}: ${m.size > 60 && [...m.values()].every(v => v < 3) ? [...m.keys()].slice(0, 5).join(' | ') + ` …(${m.size})` : top(m, +q.get('n') || 14)}`);
+}
+const T = {
+  async bld() { const pm = new PMTiles(SRC.buildings); await pm.init(); say(`  z${pm.h.min}-${pm.h.max}`); const t = tileAt(at, Z || 16), [b] = await pm.tiles([t]); say(`  tile ${t} ${b && b.length} bytes`); const L = decodeMVT(b); for (const k in L) digest(k, L[k], tileFrame(...t)); },
+  async aids() { const pm = new PMTiles(SRC.aids); await pm.init(); say(`  z${pm.h.min}-${pm.h.max}`); const t = tileAt(at, Z || 18), [b] = await pm.tiles([t]); say(`  tile ${t} ${b && b.length} bytes`); const re = new RegExp(q.get('l') || '.'), L = decodeMVT(b, n => re.test(n)); for (const k in L) digest(k, L[k], tileFrame(...t)); },
+  async tdroads() { const pm = new PMTiles(SRC.tdroads); await pm.init(); const t = tileAt(at, Z || 16), [b] = await pm.tiles([t]); say(`  tile ${t} ${b && b.length} bytes`); const re = new RegExp(q.get('l') || 'centerline|speed|traffic_feat'), L = decodeMVT(b, n => re.test(n)); for (const k in L) digest(k, L[k], tileFrame(...t)); },
+  async dtm() {
+    await new Promise((r, e) => { const s = document.createElement('script'); s.src = SRC.lerc; s.onload = r; s.onerror = () => e(new Error('lerc.js')); document.head.append(s); });
+    for (const n in P) for (const z of [14, 15]) { const t = tileAt(P[n], z), r = await fetchT(SRC.dtm.replace('{z}', t[0]).replace('{y}', t[2]).replace('{x}', t[1])); if (!r.ok) { say(`  ${n} z${z} HTTP ${r.status}`); continue; } const buf = await r.arrayBuffer(), d = Lerc.decode(buf), px = d.pixels[0], u = Math.floor((lon2tx(P[n][1], z) % 1) * d.width), v = Math.floor((lat2ty(P[n][0], z) % 1) * d.height); let a = 1e9, b = -1e9; for (const h of px) { if (h < a) a = h; if (h > b) b = h; } say(`  ${n} z${z} ${d.width}x${d.height} ${buf.byteLength} bytes min ${a.toFixed(1)} max ${b.toFixed(1)} 此點 ${px[v * d.width + u].toFixed(2)} m mask ${!!(d.maskData || d.mask)}`); }
+  },
+  async vt() { for (const z of Z ? [Z] : [17, 18]) for (let i = 0; i < SRC.vt.length; i++) { const t = tileAt(at, z); try { const r = await fetchT(SRC.vt[i].replace('{z}', z).replace('{y}', t[2]).replace('{x}', t[1])); const buf = new Uint8Array(await r.arrayBuffer()); say(`  ${new URL(SRC.vt[i]).host} z${z} HTTP ${r.status} ${buf.length} bytes`); if (!r.ok) continue; const re = new RegExp(q.get('l') || 'Road|Ped|Trans|Cover|Hydro|Site|Utility|Building'), L = decodeMVT(buf, n => re.test(n)); for (const k in L) digest(k, L[k], tileFrame(...t)); break; } catch (e) { say(`  ${new URL(SRC.vt[i]).host} z${z} ${e.message}`); } } },
+  async img() { for (const z of [17, 19, 20]) for (const u of SRC.img) { const t = tileAt(at, z); await new Promise(res => { const im = new Image(), t0 = performance.now(); im.crossOrigin = 'anonymous'; im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const g = c.getContext('2d'); g.drawImage(im, 0, 0); let m = '讀唔到像素'; try { m = [...g.getImageData(im.width >> 1, im.height >> 1, 1, 1).data].join(','); } catch { /* tainted */ } say(`  ${new URL(u).host} z${z} ${im.width}px ${(performance.now() - t0).toFixed(0)}ms rgba ${m}`); res(); }; im.onerror = () => { say(`  ${new URL(u).host} z${z} 載入失敗`); res(); }; im.src = u.replace('{z}', z).replace('{x}', t[1]).replace('{y}', t[2]); }); } },
+  async osm() {
+    const poly = KOWLOON.map(p => p.join(' ')).join(' '), c = `[out:json][timeout:60];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)(_link)?$"](poly:"${poly}");out count;way._["highway"!="service"];out count;(._;>;);out count;`;
+    for (const u of SRC.overpass) { const t0 = performance.now(); try { const r = await fetchT(u, { method: 'POST', body: 'data=' + encodeURIComponent(c), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 60000), j = r.ok ? await r.json() : null; say(`  ${new URL(u).host} HTTP ${r.status} ${(performance.now() - t0).toFixed(0)}ms ${j ? j.elements.map(e => JSON.stringify(e.tags)).join(' ') : ''}`); } catch (e) { say(`  ${new URL(u).host} ${e.message}`); } }
+  },
+  async csdi() { const [x, y] = [at[1], at[0]], u = `${SRC.csdiBuildings}?where=1%3D1&geometry=${x - .0012},${y - .0012},${x + .0012},${y + .0012}&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=BaseHeight,TopHeight,BuildingBlockType,BuildingNameTC,Storeys&outSR=4326&f=geojson`; const r = await fetchT(u), j = await r.json(); say(`  HTTP ${r.status} ${j.features && j.features.length} 棟；例 ${JSON.stringify((j.features || []).slice(0, 3).map(f => f.properties))}`); },
+  async hko() { const r = await fetchT(SRC.hko), j = await r.json(); say(`  icon ${j.icon} 溫度 ${JSON.stringify((j.temperature?.data || []).slice(0, 2))}`); },
+};
+(async () => {
+  for (const k in T) { if (only.length ? !only.includes(k) : false) continue; const t0 = performance.now(); say(`■ ${k}`); try { await T[k](); } catch (e) { say(`  ✗ ${e.message}`); } say(`  (${(performance.now() - t0).toFixed(0)} ms)`); }
+  say('完成'); document.title = '數據檢查完成';
+})();
+</script></body></html>
